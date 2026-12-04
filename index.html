@@ -3151,16 +3151,7 @@
     /* The quiet catch-up. Only runs when this device has nothing the shared copy has not seen, so
        opening the app can never throw away work you did here. Anything else waits for a tap. It is
        deliberately not awaited: the board draws now, and the sync lands when it lands. */
-    if (syncReady() && !syncCfg.dirty) {
-      setTimeout(() => {
-        syncRun({}).then(r => {
-          if (!r) return;
-          if (r.status === "merged") { render(); showToast("Caught up with your other devices."); }
-          else if (r.status === "conflict") { syncPending = r; drawSyncStamp(); }
-          else if (["token", "perm", "norepo"].indexOf(r.status) !== -1) showToast("Sync is not connecting. Tap the sync stamp for details.");
-        }).catch(() => {});
-      }, 800);
-    }
+    if (syncReady() && !syncCfg.dirty) setTimeout(quietCatchUp, 800);
     /* Drawing is guarded too. A board can be perfectly valid and still hit something the drawing
        code cannot handle, and the result looks identical from the outside: a dead screen. */
     try { render(); }
@@ -3294,6 +3285,12 @@
      Returns what happened rather than acting on it, so the caller decides how much noise to make.
      A quiet catch-up on opening the app and a deliberate button press want the same work and very
      different amounts of talking. */
+  // JSON with every object's keys sorted, so two boards compare by value. Merging reorders keys.
+  function canonJSON(v) {
+    if (Array.isArray(v)) return "[" + v.map(canonJSON).join(",") + "]";
+    if (v && typeof v === "object") return "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + canonJSON(v[k])).join(",") + "}";
+    return JSON.stringify(v === undefined ? null : v);
+  }
   async function syncRun(opts) {
     opts = opts || {};
     if (!syncReady()) return { status: "off" };
@@ -3328,8 +3325,11 @@
       }
       // A snapshot of what was here before the merge lands, so a bad merge stays recoverable.
       try { await keepSnapshot(JSON.stringify(mine)); } catch (e) {}
+      /* Nothing to send when the merge came out identical to the shared copy. Writing anyway made
+         a commit in the sync repo on every open, and checking every few minutes would make hundreds. */
+      const already = canonJSON(merged.tree) === canonJSON(theirs);
       let sha;
-      try { sha = await boardWrite(merged.tree, remote.sha); }
+      try { sha = already ? remote.sha : await boardWrite(merged.tree, remote.sha); }
       catch (e) {
         syncBusy = false;
         /* Refused because another device wrote while this one was thinking. Nothing local has
@@ -3348,6 +3348,46 @@
       return syncErr(e);
     }
   }
+  /* The quiet catch-up. Only runs when this device has nothing the shared copy has not seen, so it
+     can never throw away work done here. Runs on opening, and again later (see freshenUp) so a
+     screen that stays open all day, like a wall tablet, still sees what other devices added. */
+  let catchUpAt = 0, catchUpWarned = false;
+  function quietCatchUp() {
+    if (!tree || !syncReady() || syncCfg.dirty) return;
+    if (Date.now() - catchUpAt < 60000) return;
+    catchUpAt = Date.now();
+    syncRun({}).then(r => {
+      if (!r) return;
+      if (r.status === "merged") {
+        if (!path.every(id => findNode(id))) path = ["root"]; // the open item was deleted elsewhere
+        render(); showToast("Caught up with your other devices.");
+      }
+      else if (r.status === "conflict") { syncPending = r; drawSyncStamp(); }
+      else if (["token", "perm", "norepo"].indexOf(r.status) !== -1 && !catchUpWarned) {
+        catchUpWarned = true; showToast("Sync is not connecting. Tap the sync stamp for details.");
+      }
+    }).catch(() => {});
+  }
+  /* Keeps a screen that never closes current. TODAY is fixed when the page loads and every color
+     is worked out from it, so a page left open past midnight showed yesterday's colors. A new day
+     reloads the page instead, which also runs the startup checks again. Nothing happens while
+     someone is typing or has touched the screen in the last two minutes. */
+  let lastTouch = Date.now();
+  ["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, () => { lastTouch = Date.now(); }, true));
+  function midEdit() {
+    const a = document.activeElement;
+    if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return true;
+    const cap = document.getElementById("capInput");
+    return !!(cap && cap.value.trim());
+  }
+  function freshenUp(woke) {
+    if (midEdit()) return;
+    if (!woke && Date.now() - lastTouch < 120000) return;
+    if (todayStr() !== TODAY) { location.reload(); return; }
+    quietCatchUp();
+  }
+  setInterval(() => { if (!document.hidden) freshenUp(false); }, 5 * 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) freshenUp(true); });
   /* Applies an answer to a clash. "mine" and "theirs" pick a whole side for the fields that
      actually clashed; everything that merged cleanly stays merged either way, so choosing a side
      never costs you the other device's unrelated work. */
