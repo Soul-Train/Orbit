@@ -1231,6 +1231,10 @@
      it was. Below it the chrome collapses so the board can have the height. */
   /* Phone-only chrome, hidden by default so desktop is untouched. */
   .mobileHead, .mobMenu, .deckChip { display: none; }
+  /* Wall mode's dim: a dark cover over everything, so the board still shows through faintly and the
+     first tap lands here instead of on a task. */
+  #wallDim { display: none; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999; background: rgba(0,0,0,.65); }
+  html.wall.dimmed #wallDim { display: block; }
   @media (max-width: 900px) {
     /* The toolbar is hidden, but the search box lives inside it, and a child of a hidden parent
        cannot be shown. So the bar stays in the layout at zero height with only its icons hidden. */
@@ -1303,6 +1307,8 @@
     /* 4px keeps it exactly where it sits when closed, centered in the collapsed row height. */
 
 
+  }
+  /* The menu's look is shared with the desktop layout, which opens it from the toolbar. */
     /* Above the two buttons, not behind them, and clear of the row they sit in. */
     .mobMenu { display: block; position: fixed; right: 14px; top: 96px; width: 236px; z-index: 14;
       background: rgba(16,28,30,.98); border: 1px solid var(--line); border-radius: 14px; padding: 8px;
@@ -1331,6 +1337,7 @@
     .mobMenu .mmPair button { flex: 1; gap: 9px; padding: 11px 9px; border: 1px solid var(--line); font-size: 13.5px; }
     .mobMenu .mmPair button.on { border-color: rgba(111,191,166,.5); background: rgba(111,191,166,.14); }
     .mobMenu .mmPair button.off { opacity: 1; color: #C3D2CF; }
+  @media (max-width: 900px) {
     /* The board takes whatever is left rather than sitting in a fixed letterbox.
        Two min-heights on purpose. A browser that has never heard of dvh throws that whole line away
        and is left with no minimum at all, which collapses the shell and takes the layout with it.
@@ -1782,6 +1789,7 @@
         <button id="exportBtn" class="iconbtn" title="Export"></button>
         <button id="soundBtn" class="iconbtn" title="Sound"></button>
         <button id="infoBtn" class="iconbtn" title="About Orbit" type="button"></button>
+        <button id="deskMenu" class="iconbtn" title="Menu" type="button"></button>
       </div>
     </div>
   </div>
@@ -1798,6 +1806,7 @@
   </div>
   <div class="deckSlot" id="deckSlot"><div class="dailybar" id="dailyBar"></div></div>
   <div class="mobMenu" id="mobMenu" hidden></div>
+  <div id="wallDim" aria-label="Tap to wake"></div>
 
   <div class="syncScrim" id="syncScrim" hidden></div>
   <div class="syncSheet" id="syncSheet" hidden></div>
@@ -2249,6 +2258,7 @@
     camera: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V4.2A1.2 1.2 0 014.2 3H6"/><path d="M13 6V4.2A1.2 1.2 0 0011.8 3H10"/><path d="M3 10v1.8A1.2 1.2 0 004.2 13H6"/><path d="M13 10v1.8A1.2 1.2 0 0111.8 13H10"/><circle cx="8" cy="8" r="1.7"/></svg>',
     fan: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="8" y1="8" x2="8" y2="3.5"/><line x1="8" y1="8" x2="12.2" y2="10.5"/><line x1="8" y1="8" x2="3.8" y2="10.5"/><circle cx="8" cy="2.8" r="1.2" fill="currentColor"/><circle cx="12.8" cy="11" r="1.2" fill="currentColor"/><circle cx="3.2" cy="11" r="1.2" fill="currentColor"/></svg>',
     lite: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.6 9H8l-1 5.2L12.4 7H8z"/></svg>',
+    wall: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.2"/><path d="M8 11v2.5M5.2 13.5h5.6"/></svg>',
     soundon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6v4h2.3L9 12.5v-9L5.3 6H3z" fill="currentColor" stroke="none"/><path d="M11 6.4c.5.5.8 1 .8 1.6s-.3 1.1-.8 1.6"/><path d="M12.6 5c.9.9 1.4 1.9 1.4 3s-.5 2.1-1.4 3"/></svg>',
     soundoff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6v4h2.3L9 12.5v-9L5.3 6H3z" fill="currentColor" stroke="none"/><line x1="11" y1="6" x2="14" y2="10"/><line x1="14" y1="6" x2="11" y2="10"/></svg>',
     repeat: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a4 4 0 014-4h3.5"/><path d="M9.5 2l2 2-2 2"/><path d="M12 8a4 4 0 01-4 4H4.5"/><path d="M6.5 14l-2-2 2-2"/></svg>',
@@ -3423,17 +3433,44 @@
         if (["off","hover","tap","always"].indexOf(s.revealMode) !== -1) revealMode = s.revealMode;
         if (typeof s.deckOpen === "boolean") deckOpen = s.deckOpen;
         if (typeof s.liteMode === "boolean") liteMode = s.liteMode;
+        if (typeof s.wallMode === "boolean") wallMode = s.wallMode;
         if (["builtin","anthropic","google"].indexOf(s.aiProvider) !== -1) aiProvider = s.aiProvider;
         if (typeof s.aiKey === "string") aiKey = s.aiKey;
         document.body.classList.toggle("deckOpen", deckOpen);
       }
     } catch (e) {}
-    applyLite();
+    applyLite(); applyWall();
   }
   /* Lite mode is per device. It lives in the settings slot, which sync never touches, so the tablet
      can run it while the phone and PC keep the full look. */
   function applyLite() { document.documentElement.classList.toggle("lite", liteMode); }
-  async function saveSettings() { try { await STORE.set(SETTINGS_KEY, JSON.stringify({ showDailies: showDailies, revealMode: revealMode, deckOpen: deckOpen, liteMode: liteMode, aiProvider: aiProvider, aiKey: aiKey })); } catch (e) {} }
+  async function saveSettings() { try { await STORE.set(SETTINGS_KEY, JSON.stringify({ showDailies: showDailies, revealMode: revealMode, deckOpen: deckOpen, liteMode: liteMode, wallMode: wallMode, aiProvider: aiProvider, aiKey: aiKey })); } catch (e) {} }
+  /* Wall mode, per device like Lite. For a screen that hangs somewhere and is never closed: it asks
+     the browser to keep the screen on, and dims the board after three minutes untouched. The dim is
+     a cover over everything, so the tap that wakes it lands on the cover and can never tick a task. */
+  let wallMode = false, wakeLock = null, wallTimer = null;
+  function applyWall() {
+    document.documentElement.classList.toggle("wall", wallMode);
+    if (!wallMode) {
+      setDimmed(false); clearTimeout(wallTimer);
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+      return;
+    }
+    keepAwake(); wallIdle();
+  }
+  async function keepAwake() {
+    if (!wallMode || wakeLock || document.hidden || !navigator.wakeLock) return;
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    } catch (e) {}
+  }
+  function setDimmed(on) { document.documentElement.classList.toggle("dimmed", on); }
+  function wallIdle() { clearTimeout(wallTimer); if (wallMode) wallTimer = setTimeout(() => setDimmed(true), 3 * 60000); }
+  ["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, () => { if (wallMode) wallIdle(); }, true));
+  // The browser lets go of the screen whenever the page is hidden, so it is asked again on return.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAwake(); });
+  document.getElementById("wallDim").onclick = e => { e.stopPropagation(); setDimmed(false); wallIdle(); };
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function findNode(id, node = tree) { if (node.id === id) return node; if (node.children) for (const c of node.children) { const f = findNode(id, c); if (f) return f; } return null; }
   function findParent(id, node = tree) { if (!node.children) return null; for (const c of node.children) { if (c.id === id) return node; const f = findParent(id, c); if (f) return f; } return null; }
@@ -7053,6 +7090,8 @@
       on: () => true, act: () => document.getElementById("motionBtn").click(), keep: true },
     { label: () => liteMode ? "Lite mode: on" : "Lite mode (older devices)", icon: () => IC.lite,
       on: () => liteMode, act: () => { liteMode = !liteMode; applyLite(); saveSettings(); tapSnd(); }, keep: true },
+    { label: () => wallMode ? "Wall mode: on" : "Wall mode (always-on screen)", icon: () => IC.wall,
+      on: () => wallMode, act: () => { wallMode = !wallMode; applyWall(); saveSettings(); tapSnd(); }, keep: true },
     { label: "Sound", icon: () => soundOn ? IC.soundon : IC.soundoff,
       on: () => soundOn, act: () => document.getElementById("soundBtn").click(), keep: true },
     { sep: true },
@@ -7321,6 +7360,7 @@
   }
   function closeMobMenu() {
     document.getElementById("mobMenu").hidden = true;
+    document.getElementById("mobMenu").style.top = document.getElementById("mobMenu").style.right = "";
     const btn = document.getElementById("menuBtn");
     btn.classList.remove("on");
     btn.innerHTML = MENU_ICON_SHUT;
@@ -7348,10 +7388,18 @@
   };
   document.getElementById("mobSearch").innerHTML = IC.search;
   document.getElementById("menuBtn").innerHTML = MENU_ICON_SHUT;
+  // The desktop toolbar opens the same menu, so settings like Lite and Wall mode exist on every layout.
+  document.getElementById("deskMenu").innerHTML = MENU_ICON_SHUT;
+  document.getElementById("deskMenu").onclick = e => {
+    e.stopPropagation(); document.getElementById("menuBtn").click();
+    // Opens under the button, not at the phone spot by the window's edge, which is far off on a wide screen.
+    const m = document.getElementById("mobMenu"), r = e.currentTarget.getBoundingClientRect();
+    if (!m.hidden) { m.style.top = Math.round(r.bottom + 8) + "px"; m.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + "px"; }
+  };
   document.getElementById("mobSearch").onclick = e => { e.stopPropagation(); tapSnd(); setSearchOpen(!searchOpen); };
   document.addEventListener("pointerdown", e => {
     if (document.getElementById("mobMenu").hidden) return;
-    if (e.target.closest("#mobMenu, #menuBtn, #todayMenu")) return;
+    if (e.target.closest("#mobMenu, #menuBtn, #todayMenu, #deskMenu")) return;
     closeMobMenu();
   });
   // The plus opens the type row on a phone rather than the form, since typing is the faster route
