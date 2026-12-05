@@ -3479,6 +3479,35 @@
   // The browser lets go of the screen whenever the page is hidden, so it is asked again on return.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAwake(); });
   document.getElementById("wallDim").onclick = e => { e.stopPropagation(); setDimmed(false); wallIdle(); };
+  /* Speed check. Open the app with ?perf on the end of the address and a strip in the corner shows
+     the frame rate while idle, and for the last redraw: how long Orbit's own work took, how long until
+     it was on screen, and how long from the tap itself. Tells slow code apart from slow drawing.
+     Nothing here runs without ?perf. */
+  if (/[?&]perf\b/.test(location.search)) {
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;left:6px;bottom:6px;z-index:10001;background:#000;color:#fff;font:12px monospace;padding:4px 7px;border-radius:5px;pointer-events:none;white-space:pre";
+    document.body.appendChild(box);
+    let tapAt = 0, last = "tap something", frames = 0, t0 = performance.now();
+    document.addEventListener("pointerdown", () => { tapAt = performance.now(); }, true);
+    const realRender = render;
+    render = function () {
+      const a = performance.now(), tap = tapAt; tapAt = 0;
+      const r = realRender.apply(this, arguments);
+      const work = performance.now() - a;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const now = performance.now();
+        last = "work " + Math.round(work) + " ms, on screen " + Math.round(now - a) + " ms" + (tap ? ", from tap " + Math.round(now - tap) + " ms" : "");
+      }));
+      return r;
+    };
+    const tick = () => {
+      frames++;
+      const now = performance.now();
+      if (now - t0 >= 1000) { box.textContent = "fps " + Math.round(frames * 1000 / (now - t0)) + "\n" + last; frames = 0; t0 = now; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function findNode(id, node = tree) { if (node.id === id) return node; if (node.children) for (const c of node.children) { const f = findNode(id, c); if (f) return f; } return null; }
   function findParent(id, node = tree) { if (!node.children) return null; for (const c of node.children) { if (c.id === id) return node; const f = findParent(id, c); if (f) return f; } return null; }
