@@ -2676,7 +2676,15 @@
   let actx = null;
   const PENTA = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33];
   function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){} } if (actx && actx.state === "suspended") actx.resume(); return actx; }
-  function tone(freq, dur, gp, type) { if (!soundOn) return; const ac = audio(); if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(); o.type = type || "sine"; o.frequency.value = freq; const t = ac.currentTime; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gp || 0.06, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + (dur || 0.2)); o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + (dur || 0.2) + 0.02); }
+  /* Starts a moment ahead rather than at "now". On a slow device "now" had already passed by the
+     time the note was played, so the start or all of it was cut off. A sleeping audio engine (the
+     browser parks it when idle) is woken first, and the note waits for it instead of being lost. */
+  function tone(freq, dur, gp, type) {
+    if (!soundOn) return; const ac = audio(); if (!ac) return;
+    if (ac.state !== "running" && ac.resume) { ac.resume().then(() => playTone(ac, freq, dur, gp, type)).catch(() => {}); return; }
+    playTone(ac, freq, dur, gp, type);
+  }
+  function playTone(ac, freq, dur, gp, type) { const o = ac.createOscillator(), g = ac.createGain(); o.type = type || "sine"; o.frequency.value = freq; const t = ac.currentTime + 0.03; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gp || 0.06, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + (dur || 0.2)); o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + (dur || 0.2) + 0.02); }
   function noteFor(i) { return PENTA[Math.abs(i) % PENTA.length]; }
   function chime(d) { tone(noteFor(d + 2), 0.22, 0.05, "triangle"); }
   function chimeDown(d) { tone(noteFor(d), 0.22, 0.05, "triangle"); }
@@ -4158,9 +4166,14 @@
     L.onclick = () => { scroller.scrollLeft -= step(); setTimeout(sync, 260); };
     R.onclick = () => { scroller.scrollLeft += step(); setTimeout(sync, 260); };
     scroller.addEventListener("scroll", sync);
+    // One resize listener at a time. Every redraw used to add another and never remove the last,
+    // so a screen left open all day collected hundreds of them.
+    if (dailyResize) window.removeEventListener("resize", dailyResize);
+    dailyResize = sync;
     window.addEventListener("resize", sync);
     requestAnimationFrame(sync);
   }
+  let dailyResize = null;
   // Press-drag a pill: once past the threshold it lifts into a fixed-position floater that
   // follows the pointer directly, clear of the flex row's normal layout. As the pointer passes
   // Press-drag a pill: it lifts in place (relative positioning keeps its slot reserved, so
