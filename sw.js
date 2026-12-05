@@ -1,7 +1,7 @@
 /* Version stamped. Changing this string is what makes a phone drop the old copy: the install and
    activate steps below key their cache off it, and anything not matching is deleted on activate.
    Without the stamp an installed app keeps serving whatever it cached first, forever. */
-const CACHE = "orbit-v0.7.9l";
+const CACHE = "orbit-v0.7.10";
 const FILES = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
@@ -24,7 +24,9 @@ self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;   // fonts and APIs are left alone
   e.respondWith(
-    fetch(e.request)
+    // no-cache asks the server every time (a quick "still the same?" when nothing changed), so a
+    // copy the browser saved up to ten minutes ago can never stand in for a new build.
+    fetch(e.request.url, { cache: "no-cache" })
       .then(res => {
         const copy = res.clone();
         caches.open(CACHE).then(c => c.put(e.request, copy));
