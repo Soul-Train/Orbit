@@ -2151,7 +2151,7 @@
 
 <script>
   // Bumped by hand each time a build ships. Nothing generates this, so it lies if it is forgotten.
-  const APP_VERSION = "0.7.10";
+  const APP_VERSION = "0.7.11";
   /* Reset from an inflated 0.9.4. Five bumps in one session was the number being used as a
      changelog rather than a claim about the app. Today is still a stub and the morning sheet has
      not shipped, so 0.7 is honest. Today earns 0.8, the rest of the backlog earns 0.9. */
@@ -2986,13 +2986,18 @@
     return false;
   }
   // Ticks never have to be chosen between. Every entry is its own event, so both sides keep theirs.
-  // Same day and same note means the same tick arriving twice, not two separate ticks.
+  // Same day and same note means the same tick arriving twice, not two separate ticks. An entry that
+  // was in the base and is missing on one side was removed there (an untick), so it stays removed.
+  function histKey(e) { return (e.date || "") + "|" + (e.note || ""); }
+  function histKeys(list) { const k = {}; (list || []).forEach(e => { if (e) k[histKey(e)] = 1; }); return k; }
   function mergeHistory(base, mine, theirs) {
+    const inB = histKeys(base), inM = histKeys(mine), inT = histKeys(theirs);
     const seen = {}, out = [];
     [mine || [], theirs || []].forEach(list => list.forEach(e => {
       if (!e) return;
-      const k = (e.date || "") + "|" + (e.note || "");
+      const k = histKey(e);
       if (seen[k]) return;
+      if (inB[k] && !(inM[k] && inT[k])) return;
       seen[k] = 1; out.push(e);
     }));
     out.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
@@ -3019,9 +3024,16 @@
   }
   function mergeNode(baseNode, mine, theirs, conflicts) {
     const name = (mine && mine.label) || (theirs && theirs.label) || (baseNode && baseNode.label) || "";
+    const before = conflicts.length;
     const out = mergeFields(baseNode, mine, theirs, name, conflicts);
     if ((mine && mine.history) || (theirs && theirs.history)) {
       out.history = mergeHistory(baseNode && baseNode.history, mine && mine.history, theirs && theirs.history);
+      // A side removed an entry: lastWorked follows what is left, and it is not a clash.
+      const removed = side => { const has = histKeys(side && side.history); return ((baseNode && baseNode.history) || []).some(e => e && !has[histKey(e)]); };
+      if (removed(mine) || removed(theirs)) {
+        out.lastWorked = out.history.length ? out.history.map(e => e.date).sort().slice(-1)[0] : null;
+        for (let i = conflicts.length - 1; i >= before; i--) if (conflicts[i].field === "lastWorked") conflicts.splice(i, 1);
+      }
     }
     const anyKids = (mine && mine.children) || (theirs && theirs.children) || (baseNode && baseNode.children);
     if (!anyKids) return out;
@@ -3186,10 +3198,9 @@
       save();
     }
     try { await loadSettings(); } catch (e) {}
-    /* The quiet catch-up. Only runs when this device has nothing the shared copy has not seen, so
-       opening the app can never throw away work you did here. Anything else waits for a tap. It is
-       deliberately not awaited: the board draws now, and the sync lands when it lands. */
-    if (syncReady() && !syncCfg.dirty) setTimeout(quietCatchUp, 800);
+    /* The quiet catch-up. It merges, so it is safe with unsent work here too. It is deliberately
+       not awaited: the board draws now, and the sync lands when it lands. */
+    if (syncReady()) setTimeout(quietCatchUp, 800);
     /* Drawing is guarded too. A board can be perfectly valid and still hit something the drawing
        code cannot handle, and the result looks identical from the outside: a dead screen. */
     try { render(); }
@@ -3237,7 +3248,13 @@
     try { await STORE.set(SYNC_KEY, JSON.stringify(syncCfg)); } catch (e) {}
   }
   // Marks this device as holding something the shared copy has not seen. Cleared by a successful push.
-  function syncTouched() { if (!syncCfg.dirty) { syncCfg.dirty = true; saveSyncCfg(); } }
+  function syncTouched() { if (!syncCfg.dirty) { syncCfg.dirty = true; saveSyncCfg(); } queueSend(); }
+  // Sends about ten seconds after the last change, so a burst of edits goes out as one.
+  let sendTimer = 0;
+  function queueSend() {
+    clearTimeout(sendTimer);
+    if (syncReady()) sendTimer = setTimeout(() => quietCatchUp(true), 10000);
+  }
   function syncReady() { return !!(syncCfg.token && syncCfg.repo); }
 
   async function readBase() {
@@ -3335,20 +3352,36 @@
     if (syncBusy) return { status: "busy" };
     syncBusy = true;
     try {
+      // A refused write means another device got there first, so read again and start over.
+      let r = await syncOnce(opts);
+      for (let i = 0; i < 3 && r.status === "retry"; i++) r = await syncOnce(opts);
+      return r;
+    } finally { syncBusy = false; }
+  }
+  /* Puts a finished sync on this device. start is the board the run began from. If the board was
+     edited while the run waited on the network, those edits are replayed onto the result and the
+     device stays unsent. Nothing is awaited before the board is settled. */
+  async function syncCommit(start, next, sha) {
+    const base = clone(next);
+    const edited = canonJSON(tree) !== canonJSON(start);
+    if (edited) tree = mergeBoards(start, tree, clone(next)).tree;
+    else if (canonJSON(tree) !== canonJSON(next)) tree = next; // a plain send leaves the board alone
+    syncCfg.sha = sha; syncCfg.dirty = edited; syncCfg.lastSync = new Date().toISOString();
+    await STORE.set(KEY, JSON.stringify(tree));
+    await writeBase(base);
+    await saveSyncCfg();
+  }
+  async function syncOnce(opts) {
+    try {
       const base = await readBase();
       const mine = clone(tree);
       let remote = null;
       try { remote = await boardRead(); }
-      catch (e) {
-        syncBusy = false;
-        return syncErr(e);
-      }
+      catch (e) { return syncErr(e); }
       // Nothing there yet, so this device seeds it rather than merging against emptiness.
       if (!remote) {
         const sha = await boardWrite(mine, "");
-        await writeBase(mine);
-        syncCfg.sha = sha; syncCfg.dirty = false; syncCfg.lastSync = new Date().toISOString(); await saveSyncCfg();
-        syncBusy = false;
+        await syncCommit(mine, clone(mine), sha);
         return { status: "pushed", first: true };
       }
       const theirs = remote.tree;
@@ -3357,10 +3390,12 @@
       /* A clash stops here and changes nothing at all. The merged board and the sha it was built
          against are handed back so an answer can be applied later without reading again. */
       if (merged.conflicts.length && !opts.resolve) {
-        syncBusy = false;
         return { status: "conflict", conflicts: merged.conflicts, diff: diff, merged: merged.tree, sha: remote.sha,
                  first: !base, theirs: theirs };
       }
+      // An automatic run never swaps in incoming changes under someone who is typing.
+      const incoming = canonJSON(merged.tree) !== canonJSON(mine);
+      if (opts.auto && incoming && midEdit()) return { status: "later" };
       // A snapshot of what was here before the merge lands, so a bad merge stays recoverable.
       try { await keepSnapshot(JSON.stringify(mine)); } catch (e) {}
       /* Nothing to send when the merge came out identical to the shared copy. Writing anyway made
@@ -3368,42 +3403,41 @@
       const already = canonJSON(merged.tree) === canonJSON(theirs);
       let sha;
       try { sha = already ? remote.sha : await boardWrite(merged.tree, remote.sha); }
-      catch (e) {
-        syncBusy = false;
-        /* Refused because another device wrote while this one was thinking. Nothing local has
-           changed yet, so the honest move is to start over rather than force anything through. */
-        return syncErr(e);
-      }
-      tree = merged.tree;
-      await STORE.set(KEY, JSON.stringify(tree));
-      await writeBase(clone(tree));
-      syncCfg.sha = sha; syncCfg.dirty = false; syncCfg.lastSync = new Date().toISOString(); await saveSyncCfg();
-      syncBusy = false;
+      /* Refused because another device wrote while this one was thinking. Nothing local has
+         changed yet, so the honest move is to start over rather than force anything through. */
+      catch (e) { return syncErr(e); }
+      await syncCommit(mine, merged.tree, sha);
       const moved = diff.onlyMine.length + diff.onlyTheirs.length;
-      return { status: moved ? "merged" : "same", diff: diff, moved: moved };
+      return { status: moved ? "merged" : "same", diff: diff, moved: moved, incoming: incoming };
     } catch (e) {
-      syncBusy = false;
       return syncErr(e);
     }
   }
-  /* The quiet catch-up. Only runs when this device has nothing the shared copy has not seen, so it
-     can never throw away work done here. Runs on opening, and again later (see freshenUp) so a
-     screen that stays open all day, like a wall tablet, still sees what other devices added. */
+  /* The quiet catch-up, and the quiet send. Runs on opening, about ten seconds after a change, and
+     again later (see freshenUp) so a screen that stays open all day, like a wall tablet, still sees
+     what other devices added. A clash waits for an answer; nothing runs until it has one. */
   let catchUpAt = 0, catchUpWarned = false;
-  function quietCatchUp() {
-    if (!tree || !syncReady() || syncCfg.dirty) return;
-    if (Date.now() - catchUpAt < 60000) return;
+  function quietCatchUp(send) {
+    if (!tree || !syncReady() || syncPending) return;
+    if (send !== true && Date.now() - catchUpAt < 60000) return;
+    if (midEdit() || syncBusy) { if (syncCfg.dirty) queueSend(); return; }
     catchUpAt = Date.now();
-    syncRun({}).then(r => {
+    syncRun({ auto: true }).then(r => {
       if (!r) return;
-      if (r.status === "merged") {
+      syncOffline = (r.status === "offline");
+      if (r.incoming) {
         if (!path.every(id => findNode(id))) path = ["root"]; // the open item was deleted elsewhere
-        render(); showToast("Caught up with your other devices.");
+        if (!midEdit()) render();
+        showToast("Caught up with your other devices.");
       }
-      else if (r.status === "conflict") { syncPending = r; drawSyncStamp(); }
+      else if (r.status === "conflict") syncPending = r;
+      else if (r.status === "later" || r.status === "retry") queueSend();
       else if (["token", "perm", "norepo"].indexOf(r.status) !== -1 && !catchUpWarned) {
         catchUpWarned = true; showToast("Sync is not connecting. Tap the sync stamp for details.");
       }
+      drawSyncStamp();
+      // Something was edited while this run was out, so go again right away.
+      if (syncCfg.dirty && ["pushed", "merged", "same"].indexOf(r.status) !== -1) quietCatchUp(true);
     }).catch(() => {});
   }
   /* Keeps a screen that never closes current. TODAY is fixed when the page loads and every color
@@ -3442,14 +3476,12 @@
         if (c.theirs === undefined) delete n[c.field]; else n[c.field] = c.theirs;
       });
     }
-    try { await keepSnapshot(JSON.stringify(tree)); } catch (e) {}
+    const start = clone(tree);
+    try { await keepSnapshot(JSON.stringify(start)); } catch (e) {}
     let sha;
     try { sha = await boardWrite(t, pending.sha); }
     catch (e) { return syncErr(e); }
-    tree = t;
-    await STORE.set(KEY, JSON.stringify(tree));
-    await writeBase(clone(tree));
-    syncCfg.sha = sha; syncCfg.dirty = false; syncCfg.lastSync = new Date().toISOString(); await saveSyncCfg();
+    await syncCommit(start, t, sha);
     return { status: "merged" };
   }
   async function loadSettings() {
@@ -7408,7 +7440,7 @@
     syncOffline = (r.status === "offline");
     const say = (t, kind) => { if (inSheet) syncMsg(t, kind); else showToast(t); };
     if (r.status === "merged") { render(); drawSyncStamp(); say("Up to date.", "good"); }
-    else if (r.status === "same" || r.status === "pushed") { drawSyncStamp(); say("Up to date.", "good"); }
+    else if (r.status === "same" || r.status === "pushed") { if (r.incoming) render(); drawSyncStamp(); say("Up to date.", "good"); }
     else if (r.status === "retry") { say("Another device was writing. Try again."); }
     else if (r.status === "token") { say("GitHub rejected the token. It may be mistyped, expired or deleted. (401)", "bad"); }
     else if (r.status === "perm") { say("The token can see " + syncCfgRepoShown() + " but cannot write. Set Contents to Read and write. (403)", "bad"); }
