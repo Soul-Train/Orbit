@@ -31,7 +31,8 @@
     --sched: #7AA7E9; --detail: #A98BE0; --go: #7FD6A9;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
+  html, body { margin: 0; height: 100%; overscroll-behavior-y: contain; }
+  .pullPill { position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 60; padding: 7px 16px; border-radius: 99px; background: var(--panel); border: 1px solid var(--line); color: var(--ink); font-size: 13px; white-space: nowrap; pointer-events: none; }
   body { background: radial-gradient(90% 70% at 50% 46%, var(--mood, #15302C) 0%, rgba(15,26,29,0) 60%), var(--ground); color: var(--ink); font-family: "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; min-height: 100%; transition: background .8s ease; }
   body[data-mood="urgent"] { --mood: #34211D; }
   body[data-mood="warn"] { --mood: #2C2A18; }
@@ -2147,11 +2148,12 @@
 
 <div class="tabbar" id="tabbar"></div>
 
+<div class="pullPill" id="pullPill" hidden></div>
 <div class="toast" id="toast"><div class="toastTop"><span id="toastMsg"></span><button id="toastUndo">Undo</button></div><div class="toastWhere" id="toastWhere" hidden></div></div>
 
 <script>
   // Bumped by hand each time a build ships. Nothing generates this, so it lies if it is forgotten.
-  const APP_VERSION = "0.7.11";
+  const APP_VERSION = "0.7.12";
   /* Reset from an inflated 0.9.4. Five bumps in one session was the number being used as a
      changelog rather than a claim about the app. Today is still a stub and the morning sheet has
      not shipped, so 0.7 is honest. Today earns 0.8, the rest of the backlog earns 0.9. */
@@ -3460,6 +3462,57 @@
   }
   setInterval(() => { if (!document.hidden) freshenUp(false); }, 5 * 60000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) freshenUp(true); });
+  /* Pull down to refresh: syncs now, then reloads if a newer build is live. It stays out of the way
+     of anything that drags or scrolls: bubbles, grips, fields, open sheets, a scrolled list. */
+  const PULL_PX = 90;
+  let pull = null, pulling = false;
+  function pullPill(text) { const el = document.getElementById("pullPill"); el.textContent = text; el.hidden = !text; }
+  function canPull(el) {
+    if (pulling || midEdit() || window.scrollY > 0) return false;
+    if (document.querySelector("[id$='Scrim']:not([hidden]), .scrim.show, #mobMenu:not([hidden])")) return false;
+    for (; el && el.nodeType === 1; el = el.parentNode) {
+      if (el.scrollTop > 0 || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return false;
+      if (el.classList.contains("bubble") || getComputedStyle(el).touchAction === "none") return false;
+    }
+    return true;
+  }
+  document.addEventListener("touchstart", e => {
+    const t = e.touches[0];
+    pull = e.touches.length === 1 && canPull(e.target) ? { x: t.clientX, y: t.clientY, armed: false } : null;
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (!pull) return;
+    const t = e.touches[0], dy = t.clientY - pull.y;
+    pull.armed = e.touches.length === 1 && dy >= PULL_PX && dy > 2 * Math.abs(t.clientX - pull.x);
+    pullPill(pull.armed ? "Release to refresh" : "");
+  }, { passive: true });
+  document.addEventListener("touchend", () => { const go = pull && pull.armed; pull = null; if (go) pullRefresh(); });
+  document.addEventListener("touchcancel", () => { pull = null; if (!pulling) pullPill(""); });
+  async function newerBuild() {
+    try {
+      const res = await fetch("index.html", { cache: "no-store" });
+      const m = res.ok && /const APP_VERSION = "([^"]+)"/.exec(await res.text());
+      return !!m && m[1] !== APP_VERSION;
+    } catch (e) { return false; }
+  }
+  async function pullRefresh() {
+    pulling = true;
+    pullPill("Refreshing\u2026");
+    let said = "Up to date";
+    try {
+      if (syncReady() && !syncPending) {
+        while (syncBusy) await new Promise(r => setTimeout(r, 200));
+        const r = await syncRun({});
+        if (r.incoming && !path.every(id => findNode(id))) path = ["root"];
+        if (["pushed", "merged", "same"].indexOf(r.status) !== -1) { syncOffline = false; if (r.incoming) render(); drawSyncStamp(); }
+        else { said = ""; handleSyncResult(r, false); }
+      }
+      if (todayStr() !== TODAY || await newerBuild()) { location.reload(); return; }
+      if (syncPending) { said = ""; openSyncSheet(); }
+    } catch (e) { said = "Refresh failed"; }
+    pullPill(said);
+    setTimeout(() => { pulling = false; pullPill(""); }, 1200);
+  }
   /* Applies an answer to a clash. "mine" and "theirs" pick a whole side for the fields that
      actually clashed; everything that merged cleanly stays merged either way, so choosing a side
      never costs you the other device's unrelated work. */
