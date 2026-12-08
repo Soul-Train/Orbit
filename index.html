@@ -1636,6 +1636,9 @@
       box-shadow: 0 0 0 11px rgba(233,105,78,.1), 0 0 54px rgba(233,105,78,.26), 0 10px 30px rgba(0,0,0,.45);
       animation: capPulse 2s ease-in-out infinite; }
     @keyframes capPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+    /* The Capture shortcut could not start the mic on its own, so the button asks for the tap. */
+    .capMic.ask { animation: capAsk 1.2s ease-in-out infinite; }
+    @keyframes capAsk { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
     .capMic[hidden] { display: none; }
     .capMicCap { font-size: 12px; color: var(--muted); margin-top: 15px; }
     .capMicCap[hidden] { display: none; }
@@ -2153,7 +2156,7 @@
 
 <script>
   // Bumped by hand each time a build ships. Nothing generates this, so it lies if it is forgotten.
-  const APP_VERSION = "0.7.12";
+  const APP_VERSION = "0.7.13";
   /* Reset from an inflated 0.9.4. Five bumps in one session was the number being used as a
      changelog rather than a claim about the app. Today is still a stub and the morning sheet has
      not shipped, so 0.7 is honest. Today earns 0.8, the rest of the backlog earns 0.9. */
@@ -9267,6 +9270,7 @@
   try { inFrame = window.self !== window.top; } catch (e) { inFrame = true; }
   const MIC_BLOCKED_MSG = 'The microphone is not available inside the Claude app. It works in the installed app and on the hosted copy. You can type here instead.';
   let rec = null, recOn = false, recFinal = "", recBase = "", recQuiet = null;
+  let recAuto = false; // true while a start nobody tapped for has not been confirmed by the browser
   /* How long a silence has to run before the mic gives up on its own. Single utterance mode ends at
      the first pause, which is about a second, so pausing for breath used to end the recording. The
      rounds below restart it every time it ends, which means something has to decide when you have
@@ -9365,10 +9369,13 @@
     /* A permission refusal is the one failure worth naming out loud, because the fix is in the
        browser's settings and nothing in the app can do it for you. Silence is not a failure here:
        it is what a pause looks like from the inside, so it is left to the round below to restart. */
+    rec.onstart = () => { recAuto = false; };
     rec.onerror = ev => {
       const err = ev && ev.error;
       if (err === "no-speech" || err === "aborted") return;
       stopRec();
+      // Refused without a tap is not the same as blocked: ask for the tap, and let that one report.
+      if (recAuto && (err === "not-allowed" || err === "service-not-allowed")) { askForTap(); return; }
       if (err === "not-allowed" || err === "service-not-allowed") {
         capSetBusy("The microphone is blocked. Allow it in your browser settings, or type it instead.");
       }
@@ -9382,7 +9389,12 @@
     };
     try { rec.start(); return true; } catch (e) { return false; }
   }
-  function startRec() {
+  function askForTap() {
+    const m = document.getElementById("capMic"); if (m) m.classList.add("ask");
+  }
+  function startRec(auto) {
+    recAuto = auto === true; // a tap hands this a click event, which does not count
+    const mb = document.getElementById("capMic"); if (mb) mb.classList.remove("ask");
     if (!SpeechRec || inFrame) { capSetBusy(inFrame ? MIC_BLOCKED_MSG : ""); showTyping(true); return; }
     if (recOn) { stopRec(); handOff(); return; }
     // Words left over from a box you tapped away from. Show them again rather than talking over
@@ -9395,13 +9407,16 @@
       return;
     }
     recFinal = ""; recBase = ""; capHeard(""); capSetBusy("");
-    if (!beginRound()) { capSetBusy("The microphone would not start here. Type it instead."); showTyping(true); return; }
+    if (!beginRound()) {
+      if (recAuto) { askForTap(); return; }
+      capSetBusy("The microphone would not start here. Type it instead."); showTyping(true); return;
+    }
     recOn = true;
     armQuiet();
     const m = document.getElementById("capMic");
     m.classList.add("rec"); m.innerHTML = MIC_REC;
     document.getElementById("capMicCap").textContent = "Tap when you are done";
-    tapSnd();
+    if (auto !== true) tapSnd();
   }
 
   function wireCapture() {
@@ -9483,6 +9498,18 @@
   }
   wireCapture();
   syncTabs();
+  // The home screen "Capture" shortcut (manifest.json). The mark comes off the address straight
+  // away, so a reload or pull to refresh does not start listening again.
+  (function captureShortcut() {
+    const q = new URLSearchParams(location.search);
+    if (!q.has("capture")) return;
+    q.delete("capture");
+    const rest = q.toString();
+    history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+    if (!isPhone()) return;
+    setTab("capture");
+    startRec(true);
+  })();
   window.addEventListener("resize", () => syncTabs(true));
 
   // The trail of names above a thing, "Home > Chores", with the thing itself kept separate so it
