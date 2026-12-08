@@ -214,6 +214,17 @@
   .sideRail .iconbtn.active { background: var(--panel-2); color: var(--ink); border-color: rgba(234,240,238,.3); }
   .sideRail .iconbtn.urgentIcon::after { content: ""; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--urgent); box-shadow: 0 0 0 1.5px var(--panel); pointer-events: none; }
   .sidePanel { position: absolute; top: 0; left: 40px; z-index: 4; width: 200px; max-width: calc(100% - 48px); background: rgba(22,38,42,.92); border: 1px solid rgba(234,240,238,.13); border-radius: 12px; padding: 10px 12px 12px; max-height: 74vh; overflow: auto; transition: background .25s ease; }
+  /* Done and Deleted sit at the middle right of the board, each with its count. */
+  .endRail { position: absolute; top: 50%; right: 0; transform: translateY(-50%); z-index: 4; display: flex; flex-direction: column; gap: 8px; }
+  .endRail[hidden] { display: none; }
+  .endRail .iconbtn { width: auto; min-width: 44px; height: 36px; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; background: rgba(22,38,42,.85); }
+  .endRail .iconbtn.active { background: var(--panel-2); color: var(--ink); border-color: rgba(234,240,238,.3); }
+  .endRail .endMark { font-size: 15px; line-height: 1; }
+  .endRail .endNum { font: 600 12px "Inter", sans-serif; }
+  .sidePanel.right { left: auto; right: 60px; }
+  .spRow.finished { cursor: default; border-left-color: var(--calm); display: flex; align-items: center; gap: 8px; }
+  .spRow.finished:hover { background: none; }
+  .spRow.finished .spMain { flex: 1; min-width: 0; }
   .sidePanel:hover, .sidePanel.peek { background: rgba(22,38,42,.32); }
   .sidePanel[hidden] { display: none; }
   .spHead { display: grid; grid-template-columns: 20px 1fr 20px; align-items: center; margin-bottom: 8px; }
@@ -1868,6 +1879,9 @@
     <div class="sideRail" id="sideRail">
       <button id="sideListBtn" class="iconbtn urgentIcon" title="Top urgent list"></button>
       <button id="sideScatterBtn" class="iconbtn" title="Urgency vs importance"></button>
+    </div>
+    <div class="endRail" id="endRail">
+      <button id="sideDoneBtn" class="iconbtn" title="Done"></button>
       <button id="sideDeletedBtn" class="iconbtn" title="Deleted items"></button>
     </div>
     <div class="sidePanel" id="sidePanel" hidden>
@@ -2156,7 +2170,7 @@
 
 <script>
   // Bumped by hand each time a build ships. Nothing generates this, so it lies if it is forgotten.
-  const APP_VERSION = "0.7.13";
+  const APP_VERSION = "0.7.14";
   /* Reset from an inflated 0.9.4. Five bumps in one session was the number being used as a
      changelog rather than a claim about the app. Today is still a stub and the morning sheet has
      not shipped, so 0.7 is honest. Today earns 0.8, the rest of the backlog earns 0.9. */
@@ -2302,7 +2316,8 @@
     segs[0].innerHTML = IC.bubbles; segs[1].innerHTML = IC.list;
     document.getElementById("sideListBtn").innerHTML = IC.urgentlist;
     document.getElementById("sideScatterBtn").innerHTML = IC.scatter;
-    document.getElementById("sideDeletedBtn").innerHTML = IC.trash;
+    document.getElementById("sideDoneBtn").innerHTML = '<span class="endMark">✓</span><span class="endNum" id="doneNum"></span>';
+    document.getElementById("sideDeletedBtn").innerHTML = IC.trash + '<span class="endNum" id="delNum"></span>';
     document.getElementById("searchBtn").innerHTML = IC.search;
     document.getElementById("infoBtn").innerHTML = IC.info;
     refreshTools();
@@ -2452,7 +2467,9 @@
     for (let i = 1; i <= 12; i++) { const m = (cur + i) % 12; if (months.indexOf(m) !== -1) return m; }
     return cur;
   }
-  function visibleChildren(node) { return (node.children || []).filter(c => !isDormant(c) && !c.deleted); }
+  function visibleChildren(node) { return (node.children || []).filter(c => !isDormant(c) && !c.deleted && !leftMap(c)); }
+  // Something finished stays on the map for the rest of that day, then lives only under Done.
+  function leftMap(n) { return !!n.completed && n.completedAt !== TODAY; }
   function deadlinePhase(deadline) {
     if (!deadline) return null;
     const u = diffDays(deadline, TODAY);
@@ -4020,12 +4037,19 @@
     listBtn.title = sidePanelMode === "list" ? "Hide top urgent list" : "Top urgent list";
     scatterBtn.title = sidePanelMode === "scatter" ? "Hide urgency vs importance plot" : "Urgency vs importance";
     deletedBtn.title = sidePanelMode === "deleted" ? "Hide deleted items" : "Deleted items";
+    const doneBtn = document.getElementById("sideDoneBtn"), center = findNode(path[path.length - 1]) || tree;
+    doneBtn.classList.toggle("active", sidePanelMode === "done");
+    doneBtn.title = sidePanelMode === "done" ? "Hide done" : "Done";
+    const doneNum = document.getElementById("doneNum"), delNum = document.getElementById("delNum");
+    if (doneNum) doneNum.textContent = collectDone(center).length;
+    if (delNum) delNum.textContent = collectDeletedLeaves(tree).length;
     const panel = document.getElementById("sidePanel");
+    panel.classList.toggle("right", sidePanelMode === "done" || sidePanelMode === "deleted");
     if (!sidePanelMode) { panel.hidden = true; return; }
     panel.hidden = false;
-    document.getElementById("spTitle").textContent = sidePanelMode === "list" ? "Top urgent" : sidePanelMode === "scatter" ? "Urgency \u00D7 importance" : "Deleted items";
+    document.getElementById("spTitle").textContent = sidePanelMode === "list" ? "Top urgent" : sidePanelMode === "scatter" ? "Urgency \u00D7 importance" : sidePanelMode === "done" ? "Done" : "Deleted items";
     const body = document.getElementById("spBody");
-    if (sidePanelMode === "list") renderSideList(body); else if (sidePanelMode === "scatter") renderSideScatter(body); else renderSideDeleted(body);
+    if (sidePanelMode === "list") renderSideList(body); else if (sidePanelMode === "scatter") renderSideScatter(body); else if (sidePanelMode === "done") renderSideDone(body, center); else renderSideDeleted(body);
   }
   // Deleted tasks stay in the tree (soft delete, restorable) but never show inline on the map or
   // in the list anymore. This is the one place to see and restore them, no click-to-jump since
@@ -4035,6 +4059,30 @@
     if (hasKids(node)) node.children.forEach(c => collectDeletedLeaves(c, acc));
     else if (node.deleted) acc.push(node);
     return acc;
+  }
+  // Finished things anywhere inside the current view. A finished category is one entry, since
+  // bringing it back also brings back what was ticked off with it.
+  function collectDone(node, acc) {
+    acc = acc || [];
+    (node.children || []).forEach(c => {
+      if (c.deleted) return;
+      if (c.completed) acc.push(c); else collectDone(c, acc);
+    });
+    return acc;
+  }
+  function renderSideDone(body, center) {
+    const items = collectDone(center).sort((a, b) => (b.completedAt || "").localeCompare(a.completedAt || ""));
+    body.innerHTML = "";
+    if (!items.length) { body.innerHTML = '<p class="spEmpty">Nothing finished here yet.</p>'; return; }
+    items.forEach(n => {
+      const ancestorIds = pathPrefix(n.id);
+      const sep = '<span class="pathIcon">' + IC.pathsep + '</span>';
+      const pathHtml = ancestorIds.length ? '<div class="spPath">' + ancestorIds.map(pid => esc(findNode(pid).label)).join(sep) + '</div>' : '';
+      const row = document.createElement("div"); row.className = "spRow finished";
+      row.innerHTML = '<div class="spMain">' + pathHtml + '<span class="spLab">' + esc(n.label) + '</span><div class="spPath">' + ago(n.completedAt) + '</div></div><button type="button" class="spRestore">Not done</button>';
+      row.querySelector(".spRestore").onclick = () => toggleComplete(n.id);
+      body.appendChild(row);
+    });
   }
   function renderSideDeleted(body) {
     const items = collectDeletedLeaves(tree).sort((a, b) => (b.deletedAt || "").localeCompare(a.deletedAt || ""));
@@ -4187,6 +4235,8 @@
     const cam = document.getElementById("camera"); cam.style.transition = "none"; cam.style.transform = "none";
     const stage = document.getElementById("stage"), leafPanel = document.getElementById("leafPanel");
     stage.classList.remove("listmode");
+    // A single task's own screen has no use for the Done and Deleted buttons.
+    document.getElementById("endRail").hidden = viewMode !== "list" && path.length > 1 && (!isContainer(center) || (isPhone() && panelFor === center.id));
     if (viewMode === "list") {
       stage.classList.remove("leafmode");
       stage.classList.add("listmode"); leafPanel.style.display = "none"; renderList(center);
@@ -6599,6 +6649,7 @@
   document.getElementById("sideListBtn").onclick = () => { sidePanelMode = sidePanelMode === "list" ? null : "list"; tapSnd(); renderSidePanel(); };
   document.getElementById("sideScatterBtn").onclick = () => { sidePanelMode = sidePanelMode === "scatter" ? null : "scatter"; tapSnd(); renderSidePanel(); };
   document.getElementById("sideDeletedBtn").onclick = () => { sidePanelMode = sidePanelMode === "deleted" ? null : "deleted"; tapSnd(); renderSidePanel(); };
+  document.getElementById("sideDoneBtn").onclick = () => { sidePanelMode = sidePanelMode === "done" ? null : "done"; tapSnd(); renderSidePanel(); };
   document.getElementById("spClose").onclick = () => { sidePanelMode = null; tapSnd(); renderSidePanel(); };
   let panelPeekTimer = null;
   document.getElementById("sidePanel").addEventListener("touchstart", () => {
